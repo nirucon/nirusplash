@@ -3,6 +3,7 @@
 # nirusplash: the NIRUX look for GRUB and the boot splash (Plymouth).
 #
 #   nirusplash install [OPTIONS]   make or refresh the boot look
+#                                  (--style haxxrain-calm|ascii, --look DIR)
 #   nirusplash remove              put the plain boot back
 #   nirusplash status [--json]     what is installed
 #   nirusplash doctor              check that every part is in place
@@ -20,7 +21,7 @@
 #
 # The first lines are plain sh: --version answers without bash (NIRUX checks
 # every program that way, also in minimal containers); the rest needs bash.
-VERSION=0.2.0
+VERSION=0.3.0
 case "${1:-}" in --version|version) printf 'nirusplash %s\n' "$VERSION"; exit 0 ;; esac
 if [ -z "${BASH_VERSION:-}" ]; then
   command -v bash >/dev/null 2>&1 || { echo 'nirusplash: bash is needed' >&2; exit 1; }
@@ -59,7 +60,7 @@ die() {
   exit 1
 }
 
-usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # ── the files that come with the program ─────────────────────────────────────
 # A release is one file: this script with a tar.xz of the composer, the glyph
@@ -86,7 +87,7 @@ with tarfile.open(sys.argv[1]) as t:
   elif [ -f "$here/lib/compose.py" ] && [ -f "$here/build/assets/glyphs.json" ]; then
     LIB=$(mktemp -d "${TMPDIR:-/tmp}/nirusplash.XXXXXX")
     mkdir -p "$LIB/lib"
-    cp "$here/lib/compose.py" "$here/lib/nirux.script.in" "$LIB/lib/"
+    cp "$here/lib/compose.py" "$here/lib/nirux.script.in" "$here/lib/nirux-calm.script.in" "$LIB/lib/"
     cp "$here/VERSION" "$LIB/lib/VERSION"
     cp -r "$here/build/assets" "$LIB/assets"
     cp -r "$here/build/grub-fonts" "$LIB/grub-fonts"
@@ -356,7 +357,7 @@ grub_block() {
 # black: a line after the header that grub-mkconfig adds to grub.cfg.
 write_grub_d() {
   local want new=$GRUB_D_SCRIPT.nirusplash-new
-  want=$(printf '#!/bin/sh\n# nirusplash: the background of GRUB'"'"'s text in the NIRUX theme.\n[ -f "%s/theme.txt" ] || exit 0\necho '"'"'background_color "#%s"'"'"'\n' "$THEME_DIR" "$BG")
+  want=$(printf '#!/bin/sh\n# nirusplash: the background of GRUB'"'"'s text in the NIRUX theme.\n[ -f "%s/theme.txt" ] || exit 0\necho '"'"'background_color "#%s"'"'"'\n' "$THEME_DIR" "${GROUND:-$BG}")
   [ -d "$(dirname "$GRUB_D_SCRIPT")" ] || return 1
   [ "$(cat "$GRUB_D_SCRIPT" 2>/dev/null)" != "$want" ] || return 1
   printf '%s\n' "$want" > "$new"
@@ -520,6 +521,11 @@ arch_hook() {
 # ── install ──────────────────────────────────────────────────────────────────
 BG=0f0f10 FG=e5e5e5 MUTED=a8a8a8 FOCUS=5a5a60 ERRC=d77a7a
 SIZE='' TIMEOUT=3 SPLASH=yes FORCE='' IF_ENABLED=''
+# The look: haxxrain-calm (the default since 0.3.0) or ascii. STYLE_ARG is
+# what --style asked for; without it the last choice made with --style is
+# kept (state style_chosen), else the default. LOOK: nirulock --boot-look's
+# directory with the logo and colours of the active theme.
+STYLE='' STYLE_ARG='' LOOK=''
 state_extra=()
 
 hex_ok() { case "$1" in [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) return 0 ;; esac; return 1; }
@@ -545,12 +551,27 @@ parse_install() {
         case "$2" in ''|*[!0-9]*) die "--timeout: $2" ;; esac
         [ "$2" -ge 1 ] && [ "$2" -le 30 ] || die '--timeout: 1 to 30 seconds'
         TIMEOUT=$2; shift 2 ;;
+      --style)
+        [ $# -ge 2 ] || die '--style needs haxxrain-calm or ascii'
+        case "$2" in haxxrain-calm|ascii) STYLE_ARG=$2 ;; *) die "--style: haxxrain-calm or ascii, not $2" ;; esac
+        shift 2 ;;
+      --look)
+        [ $# -ge 2 ] || die '--look needs a directory'
+        LOOK=$2; shift 2 ;;
       --no-splash) SPLASH=; shift ;;
       --force) FORCE=1; shift ;;
       --if-enabled) IF_ENABLED=1; shift ;;
       *) die "install: unknown option $1" ;;
     esac
   done
+}
+
+# A short fingerprint of the theme look used, so an update can tell when
+# the colours of the logo changed ("bundled" without one).
+look_sum() {
+  if [ "${#look_args[@]}" -gt 0 ]; then cat "$LOOK/logo.png" "$LOOK/look.toml" | sha256sum | cut -c1-16
+  else say bundled
+  fi
 }
 
 need_root() { [ "$(id -u)" = 0 ] || die "$1 needs root (sudo $PROG $1)"; }
@@ -583,13 +604,32 @@ install_cmd() {
       die 'python3 is needed and could not be installed'
   fi
   [ -n "$SIZE" ] || SIZE=$(detect_size)
+  local chosen
+  chosen=$(state_get style_chosen)
+  if [ -n "$STYLE_ARG" ]; then STYLE=$STYLE_ARG chosen=$STYLE_ARG
+  elif [ -n "$chosen" ]; then STYLE=$chosen
+  else STYLE=haxxrain-calm
+  fi
+  local look_args=()
+  if [ "$STYLE" = haxxrain-calm ] && [ -n "$LOOK" ]; then
+    if [ -f "$LOOK/logo.png" ] && [ -f "$LOOK/look.toml" ]; then look_args=(--look "$LOOK")
+    else warn "--look $LOOK: no logo.png and look.toml there; the bundled look instead"
+    fi
+  fi
   unpack
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/nirusplash-work.XXXXXX")
   local w=${SIZE%x*} h=${SIZE#*x} font f
   python3 -I "$LIB/lib/compose.py" --assets "$LIB/assets" --grub-fonts "$LIB/grub-fonts" \
     --template "$LIB/lib/nirux.script.in" --out "$WORK/out" --width "$w" --height "$h" \
-    --background "$BG" --foreground "$FG" --muted "$MUTED" --focus "$FOCUS" --error "$ERRC" >> "$LOG" 2>&1 ||
+    --background "$BG" --foreground "$FG" --muted "$MUTED" --focus "$FOCUS" --error "$ERRC" \
+    --style "$STYLE" "${look_args[@]}" >> "$LOG" 2>&1 ||
     die 'could not make the pictures'
+  # haxxrain-calm stands on its own ground (black, as the lock screen).
+  GROUND=$BG
+  if [ -s "$WORK/out/ground" ]; then
+    GROUND=$(tr -d '[:space:]' < "$WORK/out/ground")
+    hex_ok "$GROUND" || GROUND=$BG
+  fi
   font=''
   for f in "$WORK"/out/grub/*.pf2; do [ -f "$f" ] && font=$(basename "$f") && break; done
   [ -n "$font" ] || die 'no GRUB font was made'
@@ -674,6 +714,7 @@ install_cmd() {
   rm -rf "$THEME_DIR.nirusplash-old" "$PLY_DIR.nirusplash-old"
   rm -f "$DISABLED"
   state_write "version=$VERSION" "size=$SIZE" "colours=$BG,$FG,$MUTED,$FOCUS,$ERRC" \
+    "style=$STYLE" "style_chosen=$chosen" "look=$(look_sum)" \
     "timeout=$TIMEOUT" "splash=${splash_ok:+yes}" "splash_packages_ours=$(say $pkgs_ours)" \
     "kernel=${kernel:-}" "os=$OS" "installed=$(date '+%F %T')" "${state_extra[@]}"
   if [ -n "$changed_grub$changed_ply" ]; then
@@ -756,13 +797,15 @@ status_cmd() {
   [ -f "$THEME_DIR/theme.txt" ] && grep -qxF "$MARK_BEGIN" "$GRUB_DEFAULT_FILE" 2>/dev/null && on=yes
   [ ! -f "$DISABLED" ] || on=off
   if [ "${1:-}" = --json ]; then
-    printf '{"version":"%s","installed":"%s","state_version":"%s","size":"%s","splash":"%s","kernel":"%s"}\n' \
-      "$VERSION" "$on" "$(state_get version)" "$(state_get size)" "$(state_get splash)" "$(state_get kernel)"
+    printf '{"version":"%s","installed":"%s","state_version":"%s","size":"%s","splash":"%s","kernel":"%s","style":"%s","style_chosen":"%s"}\n' \
+      "$VERSION" "$on" "$(state_get version)" "$(state_get size)" "$(state_get splash)" "$(state_get kernel)" \
+      "$(state_get style)" "$(state_get style_chosen)"
     return 0
   fi
   say "NIRUX boot look: $on"
   say "  program:    $VERSION (installed by $(state_get version || :))"
   say "  screen:     $(state_get size)"
+  say "  style:      $(state_get style || :)$( [ -n "$(state_get style_chosen)" ] && say ' (chosen)' || say ' (the default)')"
   say "  splash:     $( [ "$(state_get splash)" = yes ] && say "Plymouth, made into the initramfs of $(state_get kernel)" || say 'no (text boot)')"
   say "  timeout:    $(state_get timeout) s"
   say "  log:        $LOG"

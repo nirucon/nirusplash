@@ -13,7 +13,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 for size in 1024x768 1280x800 1366x768 1920x1080 1920x1200 2560x1440 2560x1600 2880x1800 3840x2160; do
   w=${size%x*} h=${size#*x}
   python3 -I lib/compose.py --assets build/assets --grub-fonts build/grub-fonts --out "$T/$size" \
-    --width "$w" --height "$h" > "$T/$size.json" || fail "compose $size"
+    --width "$w" --height "$h" --style ascii > "$T/$size.json" || fail "compose $size"
   for f in theme.txt banner.png tagline.png select_w.png; do [ -s "$T/$size/grub/$f" ] || fail "$size: no grub/$f"; done
   for f in nirux.plymouth nirux.script hash.png prompt.png fail.png working.png; do [ -s "$T/$size/plymouth/$f" ] || fail "$size: no plymouth/$f"; done
   ! grep -q '@[A-Z_]*@' "$T/$size/plymouth/nirux.script" || fail "$size: unfilled template value"
@@ -32,6 +32,65 @@ menu = re.search(r"\+ boot_menu \{.*?top = (\d+).*?height = (\d+)", t, re.S)
 assert int(menu.group(1)) + int(menu.group(2)) < h, "menu below the screen"
 EOF
 done
+
+# 1b. haxxrain-calm, the default: the logo fits, the menu is under it and
+#     on the screen, the splash has its field and lines; the look given
+#     with --look is used, a broken one gives the bundled look.
+for size in 1024x768 1366x768 1920x1080 2560x1600 3840x2160; do
+  w=${size%x*} h=${size#*x}
+  python3 -I lib/compose.py --assets build/assets --grub-fonts build/grub-fonts --out "$T/calm-$size" \
+    --width "$w" --height "$h" > "$T/calm-$size.json" || fail "compose calm $size"
+  grep -q '"style": "haxxrain-calm"' "$T/calm-$size.json" || fail "$size: not haxxrain-calm by default"
+  grep -q '"look": "bundled"' "$T/calm-$size.json" || fail "$size: not the bundled look"
+  for f in theme.txt logo.png select_w.png; do [ -s "$T/calm-$size/grub/$f" ] || fail "$size: no grub/$f"; done
+  for f in nirux.plymouth nirux.script logo.png field.png label.png bullet.png cursor.png fail.png working.png bye-off.png bye-reboot.png; do
+    [ -s "$T/calm-$size/plymouth/$f" ] || fail "$size: no plymouth/$f"
+  done
+  [ "$(cat "$T/calm-$size/ground")" = 000000 ] || fail "$size: the ground is not black"
+  ! grep -q '@[A-Z_]*@' "$T/calm-$size/plymouth/nirux.script" || fail "$size: unfilled template value"
+  python3 - "$T/calm-$size" "$w" "$h" <<'EOF' || fail "$size: calm does not fit"
+import re, struct, sys
+d, w, h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+t = open(f"{d}/grub/theme.txt").read()
+def png(p):
+    b = open(p, "rb").read(24)
+    return struct.unpack(">II", b[16:24])
+lw, lh = png(f"{d}/grub/logo.png")
+assert lw <= w * 0.62 and lh <= h * 0.2 + 1, (lw, lh)
+img = re.search(r"\+ image \{.*?top = (\d+).*?height = (\d+)", t, re.S)
+menu = re.search(r"\+ boot_menu \{.*?top = (\d+).*?height = (\d+)", t, re.S)
+assert int(img.group(1)) + int(img.group(2)) < int(menu.group(1)), "the menu is not under the logo"
+assert int(menu.group(1)) + int(menu.group(2)) < h, "menu below the screen"
+assert 'desktop-color: "#000000"' in t
+EOF
+done
+mkdir -p "$T/look"
+cp build/assets/look/logo.png "$T/look/"
+sed 's/^accent = .*/accent = "33cc66"/' build/assets/look/look.toml > "$T/look/look.toml"
+python3 -I lib/compose.py --assets build/assets --grub-fonts build/grub-fonts --out "$T/given" \
+  --width 1920 --height 1080 --look "$T/look" > "$T/given.json" || fail 'compose with --look'
+grep -q '"look": "theme"' "$T/given.json" || fail '--look was not used'
+cmp -s "$T/given/grub/select_w.png" "$T/calm-1920x1080/grub/select_w.png" && fail 'the given accent was not used'
+printf 'accent = "nope"\n' > "$T/look/look.toml"
+python3 -I lib/compose.py --assets build/assets --grub-fonts build/grub-fonts --out "$T/broken" \
+  --width 1920 --height 1080 --look "$T/look" > "$T/broken.json" 2>/dev/null || fail 'a broken --look stopped compose'
+grep -q '"look": "bundled"' "$T/broken.json" || fail 'a broken --look did not give the bundled look'
+# The PNG reader reads what NIRUKIT writes (stored blocks) and what this
+# file writes (compressed), and the logo scales by whole pixels.
+python3 -I - "$T" <<'EOF' || fail 'png reader'
+import sys
+sys.path.insert(0, "lib")
+import compose
+c = compose.read_png("build/assets/look/logo.png")
+assert (c.w, c.h) == (201, 47), (c.w, c.h)
+big = compose.scale_canvas(c, 3)
+assert (big.w, big.h) == (603, 141)
+i = (10 * c.w + 20) * 4
+j = ((10 * 3 + 2) * big.w + 20 * 3 + 1) * 4
+assert c.px[i:i + 4] == big.px[j:j + 4]
+big.png(sys.argv[1] + "/roundtrip.png")
+assert compose.read_png(sys.argv[1] + "/roundtrip.png").px == big.px
+EOF
 
 # 2. A dim accent falls back to the text colour (as in nirulock).
 python3 -I - <<'EOF' || fail 'banner colour rule'

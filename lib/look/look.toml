@@ -1,0 +1,12 @@
+# The haxxrain-calm boot look, written by NIRULOCK 0.51.0.
+ground = "000000"
+accent = "e8a848"
+clock = "fdf6ed"
+date = "e6d9c6"
+label = "b8a890"
+field = "100c05"
+field_line = "664a20"
+focus = "edb96d"
+entry = "fdf6ed"
+muted = "a8a8a8"
+warning = "d7b36a"

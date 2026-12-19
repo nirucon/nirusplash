@@ -16,7 +16,12 @@ for s in $(seq 12 40); do
   grub-mkfont -s "$s" -n "NIRUX Mono" -r 0x20-0x7E -r 0xA0-0xFF -r 0x2022-0x2022 \
     -r 0x2190-0x2193 -r 0x2500-0x257F -o "build/grub-fonts/nirux-mono-$s.pf2" "$FONTS/DejaVuSansMono.ttf"
 done
-cp lib/compose.py lib/nirux.script.in build/payload/lib/
+# The haxxrain-calm look's fallback: the logo and colours NIRULOCK writes
+# for the NIRUX default theme (nirulock --boot-look lib/look), for a machine
+# without NIRUX yet (a fresh NIRUBOOT system).
+mkdir -p build/assets/look
+cp lib/look/logo.png lib/look/look.toml build/assets/look/
+cp lib/compose.py lib/nirux.script.in lib/nirux-calm.script.in build/payload/lib/
 printf '%s\n' "$VERSION" > build/payload/lib/VERSION
 cp -r build/assets build/payload/assets
 cp -r build/grub-fonts build/payload/grub-fonts

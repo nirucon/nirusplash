@@ -4,12 +4,23 @@
     compose.py --assets DIR --out DIR --width W --height H
                --background RRGGBB --foreground RRGGBB --muted RRGGBB
                --focus RRGGBB [--error RRGGBB] [--grub-fonts DIR]
+               [--style haxxrain-calm|ascii] [--look DIR]
 
 Writes OUT/grub (a GRUB theme) and OUT/plymouth (a Plymouth script theme).
 Standard library only: it runs on the machine being set up, as root, with
-nothing but python3. The look follows nirulock's ascii layout: the NIRUX
-banner in the accent, "A MINIMAL X11 DESKTOP" in the muted colour and a
-block cursor, scanlines on a large banner.
+nothing but python3.
+
+The style haxxrain-calm (the default) follows NIRULOCK's haxxrain-calm
+without the rain: the chrome NIRUX logo on black, the boot menu under it
+with an accent bar, and at the boot splash a password field like the lock
+screen's. The logo and its colours come from --look DIR (logo.png, the
+logo one pixel a logical pixel, and look.toml, as `nirulock --boot-look`
+writes them for the active theme) or, when that is missing, from the
+copy that comes with nirusplash (the NIRUX default colours).
+
+The style ascii follows nirulock's ascii layout: the NIRUX banner in the
+accent, "A MINIMAL X11 DESKTOP" in the muted colour and a block cursor,
+scanlines on a large banner.
 """
 import argparse
 import json
@@ -167,6 +178,73 @@ class Font:
                 continue
             c = colours[i] if isinstance(colours, list) else colours
             canvas.mask(x + i * self.adv, y, self.adv, self.height, self.cell(ch), c)
+
+
+def read_png(path):
+    """An 8-bit RGBA PNG (as NIRUKIT and this file write them) as a Canvas."""
+    data = Path(path).read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path}: not a PNG")
+    pos, idat, w = 8, bytearray(), 0
+    while pos + 8 <= len(data):
+        n, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        if kind == b"IHDR":
+            w, h, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            if (depth, ctype, interlace) != (8, 6, 0):
+                raise ValueError(f"{path}: not 8-bit RGBA")
+        elif kind == b"IDAT":
+            idat += body
+        elif kind == b"IEND":
+            break
+        pos += 12 + n
+    if not w or not (0 < w <= 8192 and 0 < h <= 8192):
+        raise ValueError(f"{path}: no or a bad size")
+    raw = zlib.decompress(bytes(idat))
+    stride = w * 4
+    if len(raw) != (stride + 1) * h:
+        raise ValueError(f"{path}: wrong amount of picture data")
+    c = Canvas(w, h)
+    prev = bytearray(stride)
+    for y in range(h):
+        f = raw[y * (stride + 1)]
+        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - 4] if i >= 4 else 0
+            b = prev[i]
+            cc = prev[i - 4] if i >= 4 else 0
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - cc
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - cc)
+                pr = a if pa <= pb and pa <= pc else (b if pb <= pc else cc)
+                line[i] = (line[i] + pr) & 255
+            elif f != 0:
+                raise ValueError(f"{path}: unknown filter {f}")
+        c.px[y * stride:(y + 1) * stride] = line
+        prev = line
+    return c
+
+
+def scale_canvas(c, k):
+    """Every pixel as a k x k block (the logo is pixel art)."""
+    if k == 1:
+        return c
+    out = Canvas(c.w * k, c.h * k)
+    stride, ostride = c.w * 4, c.w * k * 4
+    for y in range(c.h):
+        row = bytearray()
+        for x in range(c.w):
+            row += c.px[y * stride + x * 4:y * stride + x * 4 + 4] * k
+        for dy in range(k):
+            o = (y * k + dy) * ostride
+            out.px[o:o + ostride] = row
+    return out
 
 
 def text_png(font, text, colours, path, pad=0):
@@ -444,6 +522,220 @@ def plymouth_theme(out, glyphs, lay, pal, template):
     )
 
 
+# ── haxxrain-calm (the default) ────────────────────────────────────────────
+LOOK_KEYS = ("ground", "accent", "clock", "date", "label", "field", "field_line",
+             "focus", "entry", "muted", "warning")
+
+
+def load_look(path):
+    """The logo (one pixel a logical pixel) and the colours of a look
+    directory, as `nirulock --boot-look DIR` writes it."""
+    d = Path(path)
+    colours = {}
+    for line in (d / "look.toml").read_text().splitlines():
+        line = line.split("#", 1)[0].strip()
+        if "=" not in line:
+            continue
+        k, v = (x.strip() for x in line.split("=", 1))
+        if k in LOOK_KEYS:
+            colours[k] = rgb(v.strip('"'))
+    missing = [k for k in LOOK_KEYS if k not in colours]
+    if missing:
+        raise ValueError(f"{d}/look.toml lacks {', '.join(missing)}")
+    logo = read_png(d / "logo.png")
+    if not (100 <= logo.w <= 400 and 20 <= logo.h <= 120):
+        raise ValueError(f"{d}/logo.png: not the logo grid ({logo.w}x{logo.h})")
+    return logo, colours
+
+
+def logo_scale(logo, w, h):
+    """NIRUKIT's chrome::pixel_size: at most 62 % of the width and 20 % of
+    the height, 1 to 8 pixels a logical pixel, as the lock and login have it."""
+    return max(1, min(8, int(w * 0.62 / logo.w), int(h * 0.2 / logo.h)))
+
+
+def calm_grub_theme(out, lay, look, fonts_dir):
+    out.mkdir(parents=True, exist_ok=True)
+    logo, c = look
+    k = logo_scale(logo, lay.w, lay.h)
+    big = scale_canvas(logo, k)
+    big.png(out / "logo.png")
+    ground, accent, muted, entry = c["ground"], c["accent"], c["muted"], c["entry"]
+    u, t = lay.u, lay.text
+    size = t.size
+    font_name = f"NIRUX Mono Regular {size}"
+    if fonts_dir:
+        src = Path(fonts_dir) / f"nirux-mono-{size}.pf2"
+        if not src.is_file():
+            raise SystemExit(f"compose: no GRUB font {src}")
+        (out / src.name).write_bytes(src.read_bytes())
+
+    bar = max(3, u // 6)
+    box(out, "select", c["field"], accent, bar, u // 2 + 2)
+    box(out, "thumb", c["field_line"])
+    box(out, "frame", None)
+    line = c["field_line"]
+    for part in ("n", "s", "e", "w", "ne", "nw", "se", "sw"):
+        solid_png(out / f"term_{part}.png", 1, 1, line)
+    solid_png(out / "term_c.png", 1, 1, ground)
+
+    item_h = round(u * 1.55)
+    rows = 6
+    menu_w = min(max(t.adv * 68, big.w * 2 // 3), lay.w - 4 * u)
+    menu_h = item_h * rows
+    gap = 2 * u
+    block = big.h + gap + menu_h + u + t.height
+    top = max(u, lay.h * 46 // 100 - block // 2)
+    menu_y = top + big.h + gap
+    count_y = menu_y + menu_h + u // 2
+    hint_y = lay.h - 2 * u - t.height
+
+    def x_centre(width):
+        return f"50%-{width // 2}"
+
+    lines = [
+        "# NIRUX boot menu (haxxrain-calm), made by nirusplash " + VERSION + " for this screen.",
+        "# nirusplash remove (or nirux boot off) brings back the plain menu.",
+        'title-text: ""',
+        f'desktop-color: "{hexc(ground)}"',
+        f'terminal-font: "{font_name}"',
+        'terminal-box: "term_*.png"',
+        f"terminal-left: \"{2 * u}\"",
+        f"terminal-top: \"{2 * u}\"",
+        f"terminal-width: \"100%-{4 * u}\"",
+        f"terminal-height: \"100%-{4 * u}\"",
+        "terminal-border: \"1\"",
+        "",
+        "+ image {",
+        f"  left = {x_centre(big.w)}",
+        f"  top = {top}",
+        f"  width = {big.w}",
+        f"  height = {big.h}",
+        '  file = "logo.png"',
+        "}",
+        "+ boot_menu {",
+        f"  left = {x_centre(menu_w)}",
+        f"  top = {menu_y}",
+        f"  width = {menu_w}",
+        f"  height = {menu_h}",
+        f'  item_font = "{font_name}"',
+        f'  selected_item_font = "{font_name}"',
+        f'  item_color = "{hexc(muted)}"',
+        f'  selected_item_color = "{hexc(entry)}"',
+        f"  item_height = {item_h}",
+        "  item_padding = 0",
+        "  item_spacing = 0",
+        "  icon_width = 0",
+        "  icon_height = 0",
+        "  item_icon_space = 0",
+        '  selected_item_pixmap_style = "select_*.png"',
+        '  menu_pixmap_style = "frame_*.png"',
+        "  scrollbar = true",
+        f"  scrollbar_width = {max(2, u // 8)}",
+        '  scrollbar_thumb = "thumb_*.png"',
+        '  scrollbar_frame = "frame_*.png"',
+        "}",
+        "+ label {",
+        '  id = "__timeout__"',
+        f"  left = {x_centre(menu_w)}",
+        f"  top = {count_y}",
+        f"  width = {menu_w}",
+        f"  height = {t.height}",
+        '  align = "center"',
+        f'  font = "{font_name}"',
+        f'  color = "{hexc(c["date"])}"',
+        '  text = "starting in %d s"',
+        "}",
+        "+ label {",
+        "  left = 0",
+        f"  top = {hint_y}",
+        "  width = 100%",
+        f"  height = {t.height}",
+        '  align = "center"',
+        f'  font = "{font_name}"',
+        f'  color = "{hexc(mix(ground, muted, 0.7))}"',
+        '  text = "up/down choose   enter start   e edit   c console"',
+        "}",
+        "",
+    ]
+    (out / "theme.txt").write_text("\n".join(lines))
+    return {"font": font_name, "size": size, "logo": k}
+
+
+def calm_plymouth_theme(out, lay, look, template, error):
+    out.mkdir(parents=True, exist_ok=True)
+    logo, c = look
+    k = logo_scale(logo, lay.w, lay.h)
+    big = scale_canvas(logo, k)
+    big.png(out / "logo.png")
+    ground = c["ground"]
+    u, t = lay.u, lay.text
+    pad = max(4, u // 2)
+    cols = 30
+    field_w = cols * t.adv + 2 * pad
+    field_h = t.height + 2 * pad
+    line_w = max(1, u // 12)
+    f = Canvas(field_w, field_h, (*c["field"], 255))
+    for i in range(line_w):
+        f.rect(0, i, field_w, 1, c["focus"])
+        f.rect(0, field_h - 1 - i, field_w, 1, c["focus"])
+        f.rect(i, 0, 1, field_h, c["focus"])
+        f.rect(field_w - 1 - i, 0, 1, field_h, c["focus"])
+    f.png(out / "field.png")
+    label_w, label_h = text_png(t, "PASSWORD", c["label"], out / "label.png")
+    text_png(t, "•", c["entry"], out / "bullet.png")
+    solid_png(out / "cursor.png", t.adv, t.height, c["accent"])
+    work = "unlocking..."
+    fail = "wrong password, try again"
+    off, reboot = "powering off...", "restarting..."
+    text_png(t, work, c["date"], out / "working.png")
+    # The wrong password in red: the theme's error colour (NIRUX passes it),
+    # lifted until it reads on the ground.
+    red = error
+    for _ in range(20):
+        if contrast(red, c["ground"]) >= 4.5:
+            break
+        red = mix(red, (255, 255, 255), 0.1)
+    text_png(t, fail, red, out / "fail.png")
+    text_png(t, off, c["date"], out / "bye-off.png")
+    text_png(t, reboot, c["date"], out / "bye-reboot.png")
+    gap = 2 * u
+    lspace = max(2, u // 3)
+    block = big.h + gap + label_h + lspace + field_h + u + t.height
+    top = max(u, lay.h * 46 // 100 - block // 2)
+    values = {
+        "VERSION": VERSION,
+        "W": lay.w, "H": lay.h,
+        "BG_R": "%.4f" % (ground[0] / 255), "BG_G": "%.4f" % (ground[1] / 255),
+        "BG_B": "%.4f" % (ground[2] / 255),
+        "TOP": top,
+        "LOGO_W": big.w, "LOGO_H": big.h,
+        "GAP": gap, "U": u,
+        "LABEL_H": label_h, "LSPACE": lspace,
+        "FIELD_W": field_w, "FIELD_H": field_h, "PAD": pad,
+        "ADV": t.adv, "MAX_BULLETS": cols - 1,
+        "WORK_W": t.width(work), "FAIL_W": t.width(fail),
+        "OFF_W": t.width(off), "REBOOT_W": t.width(reboot),
+    }
+    script = template
+    for key, v in values.items():
+        script = script.replace("@" + key + "@", str(v))
+    left = [w for w in script.replace("(", " ").replace(")", " ").replace(";", " ").split()
+            if len(w) > 2 and w.startswith("@") and w.endswith("@")]
+    if left:
+        raise SystemExit(f"compose: unfilled template values {left[:3]}")
+    (out / "nirux.script").write_text(script)
+    (out / "nirux.plymouth").write_text(
+        "[Plymouth Theme]\n"
+        "Name=NIRUX\n"
+        "Description=NIRUX haxxrain-calm: the chrome logo, a password field like the lock screen's, a calm goodbye\n"
+        "ModuleName=script\n\n"
+        "[script]\n"
+        "ImageDir=/usr/share/plymouth/themes/nirux\n"
+        "ScriptFile=/usr/share/plymouth/themes/nirux/nirux.script\n"
+    )
+
+
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--assets", required=True)
@@ -458,6 +750,8 @@ def main(argv=None):
     p.add_argument("--grub-fonts")
     p.add_argument("--template")
     p.add_argument("--only", choices=("grub", "plymouth"))
+    p.add_argument("--style", choices=("haxxrain-calm", "ascii"), default="haxxrain-calm")
+    p.add_argument("--look", help="nirulock --boot-look's directory (default: the bundled one)")
     a = p.parse_args(argv)
     if not (320 <= a.width <= 16384 and 200 <= a.height <= 16384):
         raise SystemExit(f"compose: unlikely screen {a.width}x{a.height}")
@@ -466,7 +760,27 @@ def main(argv=None):
     glyphs = Glyphs(a.assets)
     lay = Layout(glyphs, a.width, a.height)
     out = Path(a.out)
-    info = {"width": a.width, "height": a.height, "banner": lay.hash.size, "text": lay.text.size}
+    info = {"width": a.width, "height": a.height, "banner": lay.hash.size, "text": lay.text.size,
+            "style": a.style}
+    if a.style == "haxxrain-calm":
+        look = None
+        if a.look:
+            try:
+                look = load_look(a.look)
+                info["look"] = "theme"
+            except (OSError, ValueError, SystemExit) as e:
+                print(f"compose: {e}; the bundled look instead", file=sys.stderr)
+        if look is None:
+            look = load_look(Path(a.assets) / "look")
+            info["look"] = "bundled"
+        if a.only != "plymouth":
+            info["grub"] = calm_grub_theme(out / "grub", lay, look, a.grub_fonts)
+        if a.only != "grub":
+            template = Path(__file__).with_name("nirux-calm.script.in").read_text()
+            calm_plymouth_theme(out / "plymouth", lay, look, template, pal["error"])
+        (out / "ground").write_text(hexc(look[1]["ground"]).lstrip("#") + "\n")
+        print(json.dumps(info))
+        return 0
     if a.only != "plymouth":
         info["grub"] = grub_theme(out / "grub", glyphs, lay, pal, a.grub_fonts)
     if a.only != "grub":

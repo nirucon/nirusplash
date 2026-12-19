@@ -4,6 +4,27 @@ The NIRUX look for the start of the computer: the GRUB menu and the boot
 splash, where an encrypted disk asks for its password in the same style as the
 NIRUX lock and login screens.
 
+It has two styles. **haxxrain-calm** (the default since 0.3.0) is the lock
+screen's and login screen's haxxrain calm without the rain:
+
+- **GRUB:** the chrome NIRUX logo on black, in the place and colours of the
+  lock and login screens, and under it every installed kernel with a bar in
+  the accent beside the chosen one, then the countdown.
+- **Plymouth:** the same logo fades in once; nothing else moves. The disk
+  password is typed in a field like the lock screen's, a dot for each
+  character, then `unlocking...`; a wrong one shows `wrong password, try
+  again` in red. Shutting down or restarting shows the logo and
+  `powering off...` or `restarting...`.
+
+The logo and its colours come from `--look DIR`, which NIRULOCK 0.52 or newer
+writes with `nirulock --boot-look DIR` (the same code that draws the logo on
+the lock and login screens, in the active theme's colours). Without it, as in
+a fresh NIRUBOOT system, nirusplash uses the copy it comes with
+(`lib/look`, the NIRUX default colours); NIRUX passes the theme's look at
+its next update.
+
+**ascii** (`--style ascii`) is the look of 0.1 and 0.2:
+
 - **GRUB:** the NIRUX banner, "A MINIMAL X11 DESKTOP" with the cursor, and
   every installed kernel straight in the menu (newest first, each with its
   recovery entry). Arrow keys, Enter, `e` and `c` work as always.
@@ -27,12 +48,17 @@ with GRUB.
 ## Use
 
 ```sh
-sudo nirusplash install [--background RRGGBB --foreground RRGGBB --muted RRGGBB --focus RRGGBB]
+sudo nirusplash install [--style haxxrain-calm|ascii] [--look DIR]
+                        [--background RRGGBB --foreground RRGGBB --muted RRGGBB --focus RRGGBB]
                         [--size WIDTHxHEIGHT] [--timeout SECONDS] [--no-splash]
 sudo nirusplash remove      # the plain boot back; "install" turns it on again
 nirusplash status [--json]
 sudo nirusplash doctor
 ```
+
+`--style` is remembered: a later `install` without it keeps the style
+chosen last, and one that was never chosen follows the default
+(haxxrain-calm). NIRUX sets it with `nirux boot style NAME`.
 
 `install` is safe to run again: when nothing changed it does nothing, and the
 initramfs is only made again when the splash changed.

@@ -1,10 +1,13 @@
-- **Shutting down and restarting in the NIRUX look.** The banner and the line
-  at once, then `[ ok ] session closed` and `[ .. ] powering off` (or
-  `restarting`) with the blinking cursor. Debian and Arch use Plymouth's own
-  plymouth-poweroff and plymouth-reboot units; Void gets
-  `/etc/runit/shutdown.d/15-nirusplash.sh`, which starts the splash once the
-  services have stopped. `nirusplash doctor` checks it on Void, `remove` takes
-  it out.
+- **haxxrain-calm, the new default style.** The chrome NIRUX logo of the
+  lock screen, the screensaver and the login screen on black, without the
+  rain: GRUB shows it above the kernels (an accent bar beside the chosen one)
+  and the countdown; the boot splash fades it in once and asks for the disk
+  password in a field like the lock screen's, with `unlocking...` and a red
+  `wrong password, try again`. The logo and colours come from
+  `nirulock --boot-look` (`--look DIR`, the active theme) or from the copy
+  nirusplash comes with. `--style ascii` keeps the typed banner of 0.2;
+  a style chosen with `--style` is kept by later installs. Every safety rule
+  is unchanged.
 
 The NIRUX look for the start of the computer: the GRUB menu with the NIRUX
-banner and every kernel, and the disk password asked on the NIRUX boot splash.
+logo and every kernel, and the disk password asked on the NIRUX boot splash.
